@@ -1,0 +1,151 @@
+{
+  "title": "Pretrained vs fine-tuned ControlNet comparisons across animal species and camera angles",
+  "animals": {
+    "elephant": [
+      {
+        "key": "frontal",
+        "label": "Front view",
+        "source": "data\\test\\elephant\\beauty\\beauty_Image0001.png"
+      },
+      {
+        "key": "side",
+        "label": "Side profile",
+        "source": "data\\test\\elephant\\beauty\\beauty_Image0004.png"
+      },
+      {
+        "key": "rear",
+        "label": "Rear view",
+        "source": "data\\test\\elephant\\beauty\\beauty_Image0006.png"
+      }
+    ],
+    "rhino": [
+      {
+        "key": "frontal",
+        "label": "Front view",
+        "source": "data\\test\\rhino\\beauty\\beauty_Image0001.png"
+      },
+      {
+        "key": "side",
+        "label": "Side profile",
+        "source": "data\\test\\rhino\\beauty\\beauty_Image0005.png"
+      },
+      {
+        "key": "rear_threequarter",
+        "label": "Rear / three-quarter view",
+        "source": "data\\test\\rhino\\beauty\\beauty_Image0006.png"
+      }
+    ],
+    "dolphin": [
+      {
+        "key": "frontal",
+        "label": "Front view",
+        "source": "data\\test\\dolphin\\beauty\\beauty_Image0001.png"
+      },
+      {
+        "key": "threequarter",
+        "label": "Three-quarter view",
+        "source": "data\\test\\dolphin\\beauty\\beauty_Image0003.png"
+      },
+      {
+        "key": "side",
+        "label": "Side profile",
+        "source": "data\\test\\dolphin\\beauty\\beauty_Image0005.png"
+      }
+    ]
+  },
+  "models": [
+    {
+      "key": "pretrained_base",
+      "label": "Pretrained ControlNet (0 steps)",
+      "checkpoint": "lllyasviel/control_v11f1p_sd15_depth",
+      "paired_finetuning_steps": 0
+    },
+    {
+      "key": "checkpoint_200",
+      "label": "Fine-tuned (200 steps)",
+      "checkpoint": "models\\animal_controlnet_kmeans_v1\\checkpoint-200\\controlnet",
+      "paired_finetuning_steps": 200
+    },
+    {
+      "key": "checkpoint_400",
+      "label": "Fine-tuned (400 steps)",
+      "checkpoint": "models\\animal_controlnet_kmeans_v1\\checkpoint-400\\controlnet",
+      "paired_finetuning_steps": 400
+    },
+    {
+      "key": "checkpoint_600",
+      "label": "Fine-tuned (600 steps)",
+      "checkpoint": "models\\animal_controlnet_kmeans_v1\\checkpoint-600\\controlnet",
+      "paired_finetuning_steps": 600
+    },
+    {
+      "key": "checkpoint_800",
+      "label": "Fine-tuned (800 steps)",
+      "checkpoint": "models\\animal_controlnet_kmeans_v1\\checkpoint-800\\controlnet",
+      "paired_finetuning_steps": 800
+    }
+  ],
+  "base_diffusion_model": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+  "inference": {
+    "resolution": "512x512",
+    "steps": 30,
+    "guidance_scale": 7.5,
+    "controlnet_conditioning_scale": 1.0,
+    "seed": 42,
+    "seed_reset_for_each_model_and_input": true
+  },
+  "prompt_template": "a photorealistic wildlife photograph of a {animal}",
+  "baseline_caveat": "The pretrained baseline is a depth ControlNet (0 paired fine-tuning steps), but the same RGB playblast input is provided to every model for task-input consistency. The baseline therefore receives a condition modality different from the depth maps it was pretrained on.",
+  "comparison_sheets": {
+    "elephant": "data\\misc\\checkpoint_multi_animal_comparison\\elephant_checkpoint_angle_comparison.png",
+    "rhino": "data\\misc\\checkpoint_multi_animal_comparison\\rhino_checkpoint_angle_comparison.png",
+    "dolphin": "data\\misc\\checkpoint_multi_animal_comparison\\dolphin_checkpoint_angle_comparison.png"
+  },
+  "individual_outputs": {
+    "elephant/frontal/pretrained_base": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_frontal_pretrained_base.png",
+    "elephant/side/pretrained_base": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_side_pretrained_base.png",
+    "elephant/rear/pretrained_base": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_rear_pretrained_base.png",
+    "rhino/frontal/pretrained_base": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_frontal_pretrained_base.png",
+    "rhino/side/pretrained_base": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_side_pretrained_base.png",
+    "rhino/rear_threequarter/pretrained_base": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_rear_threequarter_pretrained_base.png",
+    "dolphin/frontal/pretrained_base": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_frontal_pretrained_base.png",
+    "dolphin/threequarter/pretrained_base": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_threequarter_pretrained_base.png",
+    "dolphin/side/pretrained_base": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_side_pretrained_base.png",
+    "elephant/frontal/checkpoint_200": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_frontal_checkpoint_200.png",
+    "elephant/side/checkpoint_200": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_side_checkpoint_200.png",
+    "elephant/rear/checkpoint_200": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_rear_checkpoint_200.png",
+    "rhino/frontal/checkpoint_200": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_frontal_checkpoint_200.png",
+    "rhino/side/checkpoint_200": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_side_checkpoint_200.png",
+    "rhino/rear_threequarter/checkpoint_200": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_rear_threequarter_checkpoint_200.png",
+    "dolphin/frontal/checkpoint_200": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_frontal_checkpoint_200.png",
+    "dolphin/threequarter/checkpoint_200": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_threequarter_checkpoint_200.png",
+    "dolphin/side/checkpoint_200": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_side_checkpoint_200.png",
+    "elephant/frontal/checkpoint_400": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_frontal_checkpoint_400.png",
+    "elephant/side/checkpoint_400": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_side_checkpoint_400.png",
+    "elephant/rear/checkpoint_400": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_rear_checkpoint_400.png",
+    "rhino/frontal/checkpoint_400": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_frontal_checkpoint_400.png",
+    "rhino/side/checkpoint_400": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_side_checkpoint_400.png",
+    "rhino/rear_threequarter/checkpoint_400": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_rear_threequarter_checkpoint_400.png",
+    "dolphin/frontal/checkpoint_400": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_frontal_checkpoint_400.png",
+    "dolphin/threequarter/checkpoint_400": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_threequarter_checkpoint_400.png",
+    "dolphin/side/checkpoint_400": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_side_checkpoint_400.png",
+    "elephant/frontal/checkpoint_600": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_frontal_checkpoint_600.png",
+    "elephant/side/checkpoint_600": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_side_checkpoint_600.png",
+    "elephant/rear/checkpoint_600": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_rear_checkpoint_600.png",
+    "rhino/frontal/checkpoint_600": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_frontal_checkpoint_600.png",
+    "rhino/side/checkpoint_600": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_side_checkpoint_600.png",
+    "rhino/rear_threequarter/checkpoint_600": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_rear_threequarter_checkpoint_600.png",
+    "dolphin/frontal/checkpoint_600": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_frontal_checkpoint_600.png",
+    "dolphin/threequarter/checkpoint_600": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_threequarter_checkpoint_600.png",
+    "dolphin/side/checkpoint_600": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_side_checkpoint_600.png",
+    "elephant/frontal/checkpoint_800": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_frontal_checkpoint_800.png",
+    "elephant/side/checkpoint_800": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_side_checkpoint_800.png",
+    "elephant/rear/checkpoint_800": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\elephant_rear_checkpoint_800.png",
+    "rhino/frontal/checkpoint_800": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_frontal_checkpoint_800.png",
+    "rhino/side/checkpoint_800": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_side_checkpoint_800.png",
+    "rhino/rear_threequarter/checkpoint_800": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\rhino_rear_threequarter_checkpoint_800.png",
+    "dolphin/frontal/checkpoint_800": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_frontal_checkpoint_800.png",
+    "dolphin/threequarter/checkpoint_800": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_threequarter_checkpoint_800.png",
+    "dolphin/side/checkpoint_800": "data\\misc\\checkpoint_multi_animal_comparison\\individual_outputs\\dolphin_side_checkpoint_800.png"
+  }
+}

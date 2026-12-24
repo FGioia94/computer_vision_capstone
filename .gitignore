@@ -1,0 +1,17 @@
+/venv/
+/models/
+
+/data/lora/dataset/train/
+/data/lora/dataset/validation/
+/data/lora/dataset/test/
+
+/data/animals/*.png
+
+/data/misc/*.png
+!/data/misc/checkpoint800_10_animals_comparison.png
+!/data/misc/squirrel_checkpoint_comparison.png
+!/data/misc/controlnet_checkpoint_finetuning_angle_comparison.png
+!/data/misc/paired_controlnet_validation_preview.png
+
+/data/misc/checkpoint_angle_comparison/*.png
+/data/misc/checkpoint_multi_animal_comparison/individual_outputs/

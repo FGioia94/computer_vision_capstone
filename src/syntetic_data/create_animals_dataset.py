@@ -1,71 +1,363 @@
 import requests
-import pprint
 from PIL import Image
 from io import BytesIO
 import os
+import re
+import json
+import argparse
+import random
+from functools import lru_cache
+from contextlib import ExitStack
 import cv2
 import numpy as np
-def fetch_inaturalist_data(amount_per_taxon=1) -> dict[str, list[Image.Image]]:
-    taxon_dict = {
-        "mammals": 40151,
-        "birds": 3,
-        "reptiles": 26036,
-        "amphibians": 20978,
-        "fish": 40151,
-        "insects": 47158,
-        "arachnids": 47158
-    }
-    data = {key: [] for key in taxon_dict.keys()}
-    for taxon_name, taxon_id in taxon_dict.items():
-        result = requests.get("https://api.inaturalist.org/v1/observations",
-                              params={"taxon_id": taxon_id,
-                                      "per_page": amount_per_taxon,
-                                      "photos": True,
-                                      "photo_license": "cc-by"})
-        print(f"fetching data for {taxon_name}")
-        if result.status_code == 200:
-            for observation in result.json()["results"]:
-                if "photos" in observation and len(observation["photos"]) > 0:
-                    requested_image = requests.get(observation["photos"][0]["url"].replace("square", "original"))
-                    if requested_image.status_code == 200:
-                        result_image = Image.open(BytesIO(requested_image.content))
-                        data[taxon_name].append(result_image)   
+
+
+TAXON_PREFIX_PATTERN = (
+    r"(?:mammals|birds|reptiles|amphibians|fish|insects|arachnids)"
+)
+GENERATED_IMAGE_PATTERN = re.compile(
+    rf"^{TAXON_PREFIX_PATTERN}"
+    r"_.*_(?:rgb|alpha|depth|clustered)\.png$"
+)
+GENERATED_OBSERVATION_IMAGE_PATTERN = re.compile(
+    rf"^{TAXON_PREFIX_PATTERN}_.+_(?P<observation_id>\d+)"
+    r"_(?:rgb|alpha|depth|clustered)\.png$"
+)
+TAXON_IDS = {
+    "mammals": 40151,
+    "birds": 3,
+    "reptiles": 26036,
+    "amphibians": 20978,
+    "fish": 47157,
+    "insects": 47158,
+}
+
+
+def fetch_inaturalist_data(
+    amount_per_taxon=50,
+    excluded_observation_ids=None,
+) -> dict[str, dict[int, tuple[str, Image.Image]]]:
+    excluded_observation_ids = excluded_observation_ids or set()
+    data = {key: {} for key in TAXON_IDS}
+    for taxon_name, taxon_id in TAXON_IDS.items():
+        requested_count = (
+            amount_per_taxon.get(taxon_name, 0)
+            if isinstance(amount_per_taxon, dict)
+            else amount_per_taxon
+        )
+        if requested_count <= 0:
+            continue
+
+        page_size = min(max(requested_count * 2, 50), 200)
+        empty_pages = 0
+        print(f"fetching random data for {taxon_name}")
+        for page in range(1, 21):
+            result = requests.get(
+                "https://api.inaturalist.org/v1/observations",
+                params={
+                    "taxon_id": taxon_id,
+                    "per_page": page_size,
+                    "page": page,
+                    "photos": True,
+                    "photo_license": "cc-by",
+                    "order_by": "random",
+                },
+                timeout=30,
+            )
+            result.raise_for_status()
+            observations = result.json()["results"]
+            count_before_page = len(data[taxon_name])
+
+            for observation in observations:
+                observation_id = observation.get("id")
+                if observation_id is None:
+                    continue
+                if str(observation_id) in excluded_observation_ids:
+                    continue
+                if observation_id in data[taxon_name]:
+                    continue
+
+                photos = observation.get("photos", [])
+                if not photos:
+                    continue
+
+                taxon = observation.get("taxon")
+                species_name = (
+                    taxon.get("name") if isinstance(taxon, dict) else None
+                )
+                species_name = species_name or observation.get("species_guess")
+                if not species_name:
+                    print(
+                        f"Skipping observation {observation_id}: no taxon name"
+                    )
+                    continue
+
+                image_url = photos[0]["url"].replace("square", "original")
+                requested_image = requests.get(image_url, timeout=30)
+                requested_image.raise_for_status()
+                result_image = Image.open(
+                    BytesIO(requested_image.content)
+                ).copy()
+                data[taxon_name][observation_id] = (species_name, result_image)
+                if len(data[taxon_name]) >= requested_count:
+                    break
+
+            if len(data[taxon_name]) == count_before_page:
+                empty_pages += 1
+                if empty_pages >= 3:
+                    break
+            else:
+                empty_pages = 0
+
+            if len(data[taxon_name]) >= requested_count:
+                break
+            if len(observations) < page_size:
+                break
+
+        if len(data[taxon_name]) < requested_count:
+            print(
+                f"Warning: requested {requested_count} new {taxon_name}, "
+                f"but found {len(data[taxon_name])}."
+            )
     return data
 
-def remove_background(image: Image.Image):
+
+def split_observations(data, seed=42):
+    rng = random.Random(seed)
+    splits = {"train": [], "validation": [], "test": []}
+
+    for taxon, observations in data.items():
+        items = sorted(observations.items(), key=lambda item: str(item[0]))
+        rng.shuffle(items)
+        count = len(items)
+
+        if count >= 3:
+            train_count = int(count * 0.8)
+            validation_count = max(1, int(count * 0.1))
+            test_count = count - train_count - validation_count
+            if test_count < 1:
+                train_count -= 1
+                test_count = 1
+        else:
+            train_count = count
+            validation_count = 0
+            test_count = 0
+            if count:
+                print(
+                    f"Warning: {taxon} has only {count} observations; "
+                    "it cannot appear in all three splits."
+                )
+
+        boundaries = (
+            train_count,
+            train_count + validation_count,
+            train_count + validation_count + test_count,
+        )
+        for split_name, start, end in (
+            ("train", 0, boundaries[0]),
+            ("validation", boundaries[0], boundaries[1]),
+            ("test", boundaries[1], boundaries[2]),
+        ):
+            splits[split_name].extend(
+                (taxon, observation_id, species_name, image)
+                for observation_id, (species_name, image) in items[start:end]
+            )
+
+        print(
+            f"{taxon}: train={train_count}, validation={validation_count}, "
+            f"test={test_count}"
+        )
+
+    return splits
+
+
+def safe_filename_part(value: str) -> str:
+    safe_value = re.sub(r"[^\w.-]+", "_", value, flags=re.UNICODE).strip("._-")
+    return safe_value or "unknown_species"
+
+
+def clear_previous_outputs(output_dir: str, dataset_root: str) -> None:
+    for filename in os.listdir(output_dir) if os.path.isdir(output_dir) else []:
+        if GENERATED_IMAGE_PATTERN.fullmatch(filename):
+            os.remove(os.path.join(output_dir, filename))
+
+    for split_name in ("train", "validation", "test"):
+        split_dir = os.path.join(dataset_root, split_name)
+        if not os.path.isdir(split_dir):
+            continue
+        for filename in os.listdir(split_dir):
+            path = os.path.join(split_dir, filename)
+            if filename.lower().endswith(".png") or filename == "metadata.jsonl":
+                if os.path.isfile(path):
+                    os.remove(path)
+
+    manifest_path = os.path.join(dataset_root, "splits.jsonl")
+    if os.path.isfile(manifest_path):
+        os.remove(manifest_path)
+
+
+def load_existing_records(dataset_root: str, output_dir: str):
+    records_by_split = {"train": [], "validation": [], "test": []}
+    seen_observation_ids = set()
+
+    for split_name, records in records_by_split.items():
+        metadata_path = os.path.join(dataset_root, split_name, "metadata.jsonl")
+        if not os.path.isfile(metadata_path):
+            continue
+
+        with open(metadata_path, encoding="utf-8") as metadata_file:
+            lines = metadata_file.readlines()
+        valid_lines = []
+        for line_number, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                if line_number == len(lines) and not line.endswith("\n"):
+                    print(
+                        f"Discarding incomplete final metadata line in "
+                        f"{metadata_path}"
+                    )
+                    break
+                raise ValueError(
+                    f"Invalid JSON in {metadata_path} at line {line_number}."
+                )
+            valid_lines.append(line if line.endswith("\n") else line + "\n")
+            observation_id = str(record["observation_id"])
+            if observation_id in seen_observation_ids:
+                raise ValueError(
+                    f"Observation {observation_id} appears in more than one "
+                    "existing dataset record."
+                )
+
+            filename = record["file_name"]
+            target_path = os.path.join(dataset_root, split_name, filename)
+            stem = os.path.splitext(filename)[0]
+            required_outputs = [
+                target_path,
+                *(
+                    os.path.join(output_dir, f"{stem}_{suffix}.png")
+                    for suffix in ("rgb", "alpha", "depth", "clustered")
+                ),
+            ]
+            missing = [
+                path for path in required_outputs if not os.path.isfile(path)
+            ]
+            if missing:
+                raise RuntimeError(
+                    f"Incomplete existing record at {metadata_path}:"
+                    f"{line_number}; missing {missing[0]}. "
+                    "Run without --append to rebuild the dataset."
+                )
+
+            seen_observation_ids.add(observation_id)
+            records.append(record)
+
+        if len(valid_lines) < len([line for line in lines if line.strip()]):
+            with open(metadata_path, "w", encoding="utf-8") as metadata_file:
+                metadata_file.writelines(valid_lines)
+
+    return records_by_split, seen_observation_ids
+
+
+def clear_orphaned_outputs(
+    output_dir: str, dataset_root: str, records_by_split
+) -> None:
+    completed_ids = {
+        str(record["observation_id"])
+        for records in records_by_split.values()
+        for record in records
+    }
+    for filename in os.listdir(output_dir):
+        match = GENERATED_OBSERVATION_IMAGE_PATTERN.fullmatch(filename)
+        if match and match.group("observation_id") not in completed_ids:
+            os.remove(os.path.join(output_dir, filename))
+
+    for split_name, records in records_by_split.items():
+        split_dir = os.path.join(dataset_root, split_name)
+        if not os.path.isdir(split_dir):
+            continue
+        known_files = {record["file_name"] for record in records}
+        for filename in os.listdir(split_dir):
+            if filename.lower().endswith(".png") and filename not in known_files:
+                path = os.path.join(split_dir, filename)
+                if os.path.isfile(path):
+                    os.remove(path)
+
+
+def write_manifest(dataset_root: str, project_root: str, output_dir: str) -> None:
+    manifest_path = os.path.join(dataset_root, "splits.jsonl")
+    temporary_path = manifest_path + ".tmp"
+    with open(temporary_path, "w", encoding="utf-8") as manifest_file:
+        for split_name in ("train", "validation", "test"):
+            metadata_path = os.path.join(
+                dataset_root, split_name, "metadata.jsonl"
+            )
+            if not os.path.isfile(metadata_path):
+                continue
+            with open(metadata_path, encoding="utf-8") as metadata_file:
+                for line in metadata_file:
+                    if not line.strip():
+                        continue
+                    record = json.loads(line)
+                    filename = record["file_name"]
+                    stem = os.path.splitext(filename)[0]
+                    target_path = os.path.join(
+                        dataset_root, split_name, filename
+                    )
+                    manifest_record = {
+                        "split": split_name,
+                        "taxon": record["taxon"],
+                        "species": record["species"],
+                        "observation_id": str(record["observation_id"]),
+                        "target": os.path.relpath(
+                            target_path, project_root
+                        ).replace(os.sep, "/"),
+                        "playblast": os.path.relpath(
+                            os.path.join(
+                                output_dir, f"{stem}_clustered.png"
+                            ),
+                            project_root,
+                        ).replace(os.sep, "/"),
+                    }
+                    manifest_file.write(
+                        json.dumps(manifest_record, ensure_ascii=False) + "\n"
+                    )
+    os.replace(temporary_path, manifest_path)
+
+
+def remove_background(image: Image.Image, session=None):
     from rembg import remove
-    image_no_bg = remove(image)
-    return image_no_bg
+    return remove(image, session=session)
+
+
+@lru_cache(maxsize=1)
+def _load_depth_estimator():
+    import torch
+    from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+
+    model_id = "depth-anything/Depth-Anything-V2-Small-hf"
+    processor = AutoImageProcessor.from_pretrained(model_id)
+    model = AutoModelForDepthEstimation.from_pretrained(model_id)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model.to(device)
+    model.eval()
+    return processor, model, device
+
 
 def estimate_depth(image: Image.Image):
+    import torch
 
-
-    # Import the generic Hugging Face classes for image preprocessing and depth estimation.
-    from transformers import AutoImageProcessor, AutoModelForDepthEstimation
-    
+    processor, model, device = _load_depth_estimator()
     pic = np.array(image.convert("RGB"))
     alpha = np.array(image.convert("RGBA"))[:, :, 3] / 255.0
 
-    # Load the image processor configuration for Depth Anything V2 Small.
-    processor = AutoImageProcessor.from_pretrained("depth-anything/Depth-Anything-V2-Small-hf")
+    inputs = processor(images=pic, return_tensors="pt").to(device)
+    with torch.inference_mode():
+        outputs = model(**inputs)
 
-    # Load the pretrained depth model weights.
-    model = AutoModelForDepthEstimation.from_pretrained("depth-anything/Depth-Anything-V2-Small-hf")
-
-    # Move the model to GPU for faster inference.
-    model.to("cuda")
-
-    # Switch to evaluation mode (disables training-specific behavior like dropout).
-    model.eval()
-
-    # Preprocess result_image into model-ready tensors and move them to GPU.
-    inputs = processor(images=pic, return_tensors="pt").to("cuda")
-
-    # Run a forward pass to predict depth.
-    outputs = model.forward(**inputs)
-
-    # Extract depth tensor, detach from graph, remove singleton dims, move to CPU, convert to NumPy.
-    predicted_depth = outputs.predicted_depth.detach().squeeze().cpu().numpy()
+    predicted_depth = outputs.predicted_depth.squeeze().cpu().numpy()
 
     # Resize the predicted depth map to match the 512x512 input image.
     depth = cv2.resize(
@@ -197,7 +489,7 @@ def kmeans_clustering(blended_image, alpha):
     # Select only foreground LAB pixels, producing shape (N, 3).
     masked_lab = lab_full[mask]
 
-    k = 4
+    k = 8
 
     # clustering with K-means is a common technique for color quantization, where the goal is to reduce the number of colors in an image while 
     # preserving its visual appearance. By converting the RGB image to the LAB color space, we can perform clustering based on perceptual 
@@ -221,7 +513,6 @@ def kmeans_clustering(blended_image, alpha):
 
     color_centers = kmeans[2].astype(np.uint8)
     color_centers.shape
-    print(color_centers)
     clustered_image = np.zeros_like(lab_full, dtype=np.uint8)
     for i in range(k):
         cluster_pixels = mask & (labeled_image == i)
@@ -239,42 +530,304 @@ def kmeans_clustering(blended_image, alpha):
 
 
 
+def batch_taxon_counts(
+    total_count: int,
+    batch_index: int,
+    existing_taxon_counts: dict[str, int] | None = None,
+) -> dict[str, int]:
+    taxon_names = list(TAXON_IDS)
+    existing_taxon_counts = existing_taxon_counts or {}
+    counts = {taxon: 0 for taxon in taxon_names}
+    tie_order = {
+        taxon: (index - batch_index) % len(taxon_names)
+        for index, taxon in enumerate(taxon_names)
+    }
+    for _ in range(total_count):
+        taxon = min(
+            taxon_names,
+            key=lambda name: (
+                existing_taxon_counts.get(name, 0) + counts[name],
+                tie_order[name],
+            ),
+        )
+        counts[taxon] += 1
+    return counts
+
+
 def main():
-    print("fetching")
-    data = fetch_inaturalist_data()
-    for taxon in data:
-        print(taxon)
-        for index, image in enumerate(data[taxon], start=1):
-            print("removing bg")
-            image_no_bg = remove_background(image)
-            print("depth")
-            depth_map = estimate_depth(image_no_bg)
-            crop_rgb, crop_alpha, crop_depth = crop_images(image, image_no_bg, depth_map)
-            blended_image = sobel(crop_rgb, crop_depth, crop_alpha)
-            clustered_image = kmeans_clustering(blended_image, crop_alpha)
-            output_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../data/animals"))
-            if not os.path.exists(output_dir):
-                os.makedirs(output_dir)
-            output_path = os.path.join(output_dir, f"{taxon}_{index}.png")
-            Image.fromarray(clustered_image).save(output_path)
-            
+    parser = argparse.ArgumentParser(
+        description="Download and prepare the synthetic animal dataset."
+    )
+    sampling = parser.add_mutually_exclusive_group()
+    sampling.add_argument(
+        "--amount-per-taxon",
+        type=int,
+        help="New observations per animal group (one batch; default: 50).",
+    )
+    sampling.add_argument(
+        "--total-observations",
+        type=int,
+        help="Total number of new observations, fetched and processed in batches.",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Total observations per batch when using --total-observations.",
+    )
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--append",
+        action="store_true",
+        help="Add random observations to existing dataset splits.",
+    )
+    args = parser.parse_args()
+
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1.")
+    if args.amount_per_taxon is not None and args.amount_per_taxon < 1:
+        parser.error("--amount-per-taxon must be at least 1.")
+    if args.total_observations is not None and args.total_observations < 1:
+        parser.error("--total-observations must be at least 1.")
+
+    project_root = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "../..")
+    )
+    output_dir = os.path.join(project_root, "data", "animals")
+    dataset_root = os.path.join(project_root, "data", "lora", "dataset")
+    os.makedirs(output_dir, exist_ok=True)
+    os.makedirs(dataset_root, exist_ok=True)
+
+    if args.append:
+        existing_records, excluded_observation_ids = load_existing_records(
+            dataset_root, output_dir
+        )
+    else:
+        existing_records = {"train": [], "validation": [], "test": []}
+        excluded_observation_ids = set()
+    initial_counts = {
+        split: len(records) for split, records in existing_records.items()
+    }
+    current_taxon_counts = {taxon: 0 for taxon in TAXON_IDS}
+    for records in existing_records.values():
+        for record in records:
+            current_taxon_counts[record["taxon"]] += 1
+    added_counts = {"train": 0, "validation": 0, "test": 0}
+
+    if args.total_observations is not None:
+        total_requested = args.total_observations
+        batch_plan = []
+        remaining = total_requested
+        while remaining:
+            batch_count = min(args.batch_size, remaining)
+            batch_plan.append(batch_count)
+            remaining -= batch_count
+    else:
+        amount_per_taxon = args.amount_per_taxon or 50
+        batch_plan = [None]
+        total_requested = amount_per_taxon * len(TAXON_IDS)
+
+    print(
+        f"Requesting up to {total_requested} new observations "
+        f"in {len(batch_plan)} batch(es)"
+        f"{' (append mode)' if args.append else ' (clean rebuild mode)'}"
+    )
+
+    initialized = False
+    completed_observations = 0
+    with ExitStack() as stack:
+        for batch_index, batch_count in enumerate(batch_plan):
+            if batch_count is None:
+                taxon_counts = {
+                    taxon: amount_per_taxon for taxon in TAXON_IDS
+                }
+            else:
+                taxon_counts = batch_taxon_counts(
+                    batch_count, batch_index, current_taxon_counts
+                )
+
+            print(
+                f"\nFetching batch {batch_index + 1}/{len(batch_plan)} "
+                f"({sum(taxon_counts.values())} requested)"
+            )
+            data = fetch_inaturalist_data(
+                taxon_counts,
+                excluded_observation_ids=excluded_observation_ids,
+            )
+            fetched_count = sum(len(observations) for observations in data.values())
+            if fetched_count == 0:
+                print("No new usable observations in this batch; skipping.")
+                continue
+
+            splits = split_observations(data, seed=args.seed + batch_index)
+
+            if not initialized:
+                from rembg import new_session
+
+                background_session = new_session()
+                _load_depth_estimator()
+
+                if args.append and excluded_observation_ids:
+                    clear_orphaned_outputs(
+                        output_dir, dataset_root, existing_records
+                    )
+                    write_manifest(dataset_root, project_root, output_dir)
+                else:
+                    clear_previous_outputs(output_dir, dataset_root)
+
+                for split_name in splits:
+                    os.makedirs(
+                        os.path.join(dataset_root, split_name), exist_ok=True
+                    )
+                metadata_files = {
+                    split_name: stack.enter_context(
+                        open(
+                            os.path.join(
+                                dataset_root, split_name, "metadata.jsonl"
+                            ),
+                            "a" if args.append else "w",
+                            encoding="utf-8",
+                        )
+                    )
+                    for split_name in splits
+                }
+                manifest_file = stack.enter_context(
+                    open(
+                        os.path.join(dataset_root, "splits.jsonl"),
+                        "a",
+                        encoding="utf-8",
+                    )
+                )
+                initialized = True
+
+            print(
+                f"Fetched {fetched_count}/{sum(taxon_counts.values())} "
+                "observations for this batch."
+            )
+            for split_name, observations in splits.items():
+                split_dir = os.path.join(dataset_root, split_name)
+                print(
+                    f"{split_name}: processing {len(observations)} "
+                    f"observations"
+                )
+
+                for index, (
+                    taxon,
+                    observation_id,
+                    species_name,
+                    image,
+                ) in enumerate(observations, start=1):
+                    image_no_bg = remove_background(
+                        image, session=background_session
+                    )
+                    depth_map = estimate_depth(image_no_bg)
+                    crop_rgb, crop_alpha, crop_depth = crop_images(
+                        image, image_no_bg, depth_map
+                    )
+                    blended_image = sobel(
+                        crop_rgb, crop_depth, crop_alpha
+                    )
+                    clustered_image = kmeans_clustering(
+                        blended_image, crop_alpha
+                    )
+                    filename_stem = (
+                        f"{taxon}_{safe_filename_part(species_name)}_"
+                        f"{observation_id}"
+                    )
+                    crops = {
+                        "rgb": crop_rgb,
+                        "alpha": crop_alpha,
+                        "depth": crop_depth,
+                        "clustered": clustered_image,
+                    }
+                    for name, crop in crops.items():
+                        output_path = os.path.join(
+                            output_dir, f"{filename_stem}_{name}.png"
+                        )
+                        if name in {"alpha", "depth"}:
+                            crop_image = Image.fromarray(
+                                (crop * 255).astype(np.uint8)
+                            )
+                        else:
+                            crop_image = Image.fromarray(
+                                crop.astype(np.uint8)
+                            )
+                        crop_image.save(output_path)
+
+                    training_filename = f"{filename_stem}.png"
+                    target_path = os.path.join(
+                        split_dir, training_filename
+                    )
+                    Image.fromarray(
+                        crop_rgb.astype(np.uint8)
+                    ).save(target_path)
+                    caption_record = {
+                        "file_name": training_filename,
+                        "text": (
+                            "a photorealistic wildlife photograph of "
+                            f"{species_name}"
+                        ),
+                        "taxon": taxon,
+                        "species": species_name,
+                        "observation_id": str(observation_id),
+                    }
+                    manifest_record = {
+                        "split": split_name,
+                        "taxon": taxon,
+                        "species": species_name,
+                        "observation_id": str(observation_id),
+                        "target": os.path.relpath(
+                            target_path, project_root
+                        ).replace(os.sep, "/"),
+                        "playblast": os.path.relpath(
+                            os.path.join(
+                                output_dir,
+                                f"{filename_stem}_clustered.png",
+                            ),
+                            project_root,
+                        ).replace(os.sep, "/"),
+                    }
+                    metadata_files[split_name].write(
+                        json.dumps(caption_record, ensure_ascii=False) + "\n"
+                    )
+                    metadata_files[split_name].flush()
+                    existing_records[split_name].append(caption_record)
+                    manifest_file.write(
+                        json.dumps(manifest_record, ensure_ascii=False) + "\n"
+                    )
+                    manifest_file.flush()
+                    observation_key = str(observation_id)
+                    excluded_observation_ids.add(observation_key)
+                    current_taxon_counts[taxon] += 1
+                    added_counts[split_name] += 1
+                    completed_observations += 1
+                    print(
+                        f"batch {batch_index + 1}/{len(batch_plan)} "
+                        f"{split_name}: {index}/{len(observations)} "
+                        f"({completed_observations}/{total_requested} overall)"
+                    )
+
+    if not initialized:
+        raise RuntimeError("No usable new observations were generated.")
+
+    for split_name in ("train", "validation", "test"):
+        print(
+            f"{split_name}: added {added_counts[split_name]}, "
+            f"total {initial_counts[split_name] + added_counts[split_name]}"
+        )
+    print(
+        f"Completed {completed_observations}/{total_requested} requested "
+        f"observations. Manifest: {os.path.join(dataset_root, 'splits.jsonl')}"
+    )
 
 
-            # for i, (crop, name) in enumerate(zip([crop_rgb, crop_alpha, crop_depth], ["rgb", "alpha", "depth"])):
-            #     output_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../data/misc"))
-            #     os.makedirs(output_dir, exist_ok=True)
-            #     output_path = os.path.join(output_dir, f"{taxon}_{index}_{name}.png")
-            #     if name == "alpha":
-            #         crop_image = Image.fromarray((crop * 255).astype(np.uint8))
-            #     else:
-            #         crop_image = Image.fromarray(crop.astype(np.uint8))
-            #     crop_image.save(output_path)
-            #     print(f"saved {output_path}")
-  
+if __name__ == "__main__":
+    main()
 
 
 
-main()
+if __name__ == "__main__":
+    main()
 
 
 
