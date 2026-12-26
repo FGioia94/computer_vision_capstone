@@ -1,5 +1,7 @@
 import requests
-from PIL import Image
+from PIL import Image, ImageOps
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from io import BytesIO
 import os
 import re
@@ -33,6 +35,37 @@ TAXON_IDS = {
 }
 
 
+SPLIT_SHARES = {"train": 0.8, "validation": 0.1, "test": 0.1}
+DEFAULT_BATCH_SIZE = 12
+MAX_CONSECUTIVE_FAILURES = 10
+
+
+@lru_cache(maxsize=1)
+def _http_session():
+    retries = Retry(
+        total=5,
+        backoff_factor=1,
+        status_forcelist=(429, 500, 502, 503, 504),
+    )
+    session = requests.Session()
+    session.mount("https://", HTTPAdapter(max_retries=retries))
+    return session
+
+
+def http_get(url, params=None):
+    """GET with retries for dropped connections, rate limits and server errors."""
+    response = _http_session().get(url, params=params, timeout=30)
+    response.raise_for_status()
+    return response
+
+
+def download_image(url) -> Image.Image:
+    image = Image.open(BytesIO(http_get(url).content))
+    # rembg applies the EXIF rotation, so apply it here too: otherwise the mask
+    # of a rotated photo would not line up with the photo.
+    return ImageOps.exif_transpose(image)
+
+
 def fetch_inaturalist_data(
     amount_per_taxon=50,
     excluded_observation_ids=None,
@@ -44,11 +77,13 @@ def fetch_inaturalist_data(
     If prepare_image is given, its result is stored instead of the photo. When
     it returns None the photo is unusable: its id is added to
     rejected_observation_ids and another observation is fetched in its place.
+    A photo that cannot be downloaded or read is replaced in the same way.
     """
     excluded_observation_ids = excluded_observation_ids or set()
     if rejected_observation_ids is None:
         rejected_observation_ids = set()
     data = {key: {} for key in TAXON_IDS}
+    consecutive_failures = 0
     for taxon_name, taxon_id in TAXON_IDS.items():
         requested_count = (
             amount_per_taxon.get(taxon_name, 0)
@@ -63,7 +98,7 @@ def fetch_inaturalist_data(
         rejected_count = 0
         print(f"fetching random data for {taxon_name}")
         for page in range(1, 21):
-            result = requests.get(
+            result = http_get(
                 "https://api.inaturalist.org/v1/observations",
                 params={
                     "taxon_id": taxon_id,
@@ -73,9 +108,7 @@ def fetch_inaturalist_data(
                     "photo_license": "cc-by",
                     "order_by": "random",
                 },
-                timeout=30,
             )
-            result.raise_for_status()
             observations = result.json()["results"]
             count_before_page = len(data[taxon_name]) + rejected_count
 
@@ -106,13 +139,25 @@ def fetch_inaturalist_data(
                     continue
 
                 image_url = photos[0]["url"].replace("square", "original")
-                requested_image = requests.get(image_url, timeout=30)
-                requested_image.raise_for_status()
-                result_image = Image.open(
-                    BytesIO(requested_image.content)
-                ).copy()
+                try:
+                    result_image = download_image(image_url)
+                    if prepare_image is not None:
+                        result_image = prepare_image(result_image)
+                except (OSError, ValueError, Image.DecompressionBombError) as error:
+                    consecutive_failures += 1
+                    if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                        raise RuntimeError(
+                            f"{consecutive_failures} photos in a row failed."
+                        ) from error
+                    rejected_observation_ids.add(str(observation_id))
+                    rejected_count += 1
+                    print(
+                        f"Skipping observation {observation_id}: {error}; "
+                        "trying another one"
+                    )
+                    continue
+                consecutive_failures = 0
                 if prepare_image is not None:
-                    result_image = prepare_image(result_image)
                     if result_image is None:
                         rejected_observation_ids.add(str(observation_id))
                         rejected_count += 1
@@ -145,51 +190,44 @@ def fetch_inaturalist_data(
     return data
 
 
-def split_observations(data, seed=42):
+def choose_split(split_counts) -> str:
+    """Return the split that the next observation of a taxon should join.
+
+    The first three observations cover all the splits. After that, the split
+    furthest below its share of the total is chosen.
+    """
+    for split_name in SPLIT_SHARES:
+        if split_counts[split_name] == 0:
+            return split_name
+    total = sum(split_counts.values()) + 1
+    return max(
+        SPLIT_SHARES,
+        key=lambda name: SPLIT_SHARES[name] * total - split_counts[name],
+    )
+
+
+def split_observations(data, existing_records, seed=42):
+    """Assign new observations to splits, counting those already saved.
+
+    A batch holds only a few observations per taxon, so the 80/10/10 shares are
+    kept over the whole dataset and not within each batch.
+    """
     rng = random.Random(seed)
-    splits = {"train": [], "validation": [], "test": []}
+    splits = {split_name: [] for split_name in SPLIT_SHARES}
 
     for taxon, observations in data.items():
+        split_counts = {
+            split_name: sum(record["taxon"] == taxon for record in records)
+            for split_name, records in existing_records.items()
+        }
         items = sorted(observations.items(), key=lambda item: str(item[0]))
         rng.shuffle(items)
-        count = len(items)
-
-        if count >= 3:
-            train_count = int(count * 0.8)
-            validation_count = max(1, int(count * 0.1))
-            test_count = count - train_count - validation_count
-            if test_count < 1:
-                train_count -= 1
-                test_count = 1
-        else:
-            train_count = count
-            validation_count = 0
-            test_count = 0
-            if count:
-                print(
-                    f"Warning: {taxon} has only {count} observations; "
-                    "it cannot appear in all three splits."
-                )
-
-        boundaries = (
-            train_count,
-            train_count + validation_count,
-            train_count + validation_count + test_count,
-        )
-        for split_name, start, end in (
-            ("train", 0, boundaries[0]),
-            ("validation", boundaries[0], boundaries[1]),
-            ("test", boundaries[1], boundaries[2]),
-        ):
-            splits[split_name].extend(
+        for observation_id, (species_name, image) in items:
+            split_name = choose_split(split_counts)
+            split_counts[split_name] += 1
+            splits[split_name].append(
                 (taxon, observation_id, species_name, image)
-                for observation_id, (species_name, image) in items[start:end]
             )
-
-        print(
-            f"{taxon}: train={train_count}, validation={validation_count}, "
-            f"test={test_count}"
-        )
 
     return splits
 
@@ -603,7 +641,7 @@ def main():
     sampling.add_argument(
         "--amount-per-taxon",
         type=int,
-        help="New observations per animal group (one batch; default: 50).",
+        help="New observations per animal group (default: 50).",
     )
     sampling.add_argument(
         "--total-observations",
@@ -613,8 +651,11 @@ def main():
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=50,
-        help="Total observations per batch when using --total-observations.",
+        default=DEFAULT_BATCH_SIZE,
+        help=(
+            "Observations downloaded, processed and saved at a time "
+            f"(default: {DEFAULT_BATCH_SIZE})."
+        ),
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
@@ -657,16 +698,16 @@ def main():
 
     if args.total_observations is not None:
         total_requested = args.total_observations
-        batch_plan = []
-        remaining = total_requested
-        while remaining:
-            batch_count = min(args.batch_size, remaining)
-            batch_plan.append(batch_count)
-            remaining -= batch_count
     else:
         amount_per_taxon = args.amount_per_taxon or 50
-        batch_plan = [None]
         total_requested = amount_per_taxon * len(TAXON_IDS)
+    batch_plan = [
+        min(args.batch_size, total_requested - start)
+        for start in range(0, total_requested, args.batch_size)
+    ]
+    # With --total-observations, new observations even out the existing taxa.
+    # With --amount-per-taxon, every taxon gets the same number of new ones.
+    planned_taxon_counts = {taxon: 0 for taxon in TAXON_IDS}
 
     print(
         f"Requesting up to {total_requested} new observations "
@@ -683,16 +724,36 @@ def main():
 
     initialized = False
     completed_observations = 0
+
+    def print_resume_hint(exc_type, exc_value, traceback):
+        if exc_type is None:
+            return
+        print(
+            f"\nStopped after saving {completed_observations}/{total_requested} "
+            "observations."
+        )
+        if completed_observations:
+            print(
+                "The saved ones are kept. To generate the rest, run again with: "
+                "--append --total-observations "
+                f"{total_requested - completed_observations} "
+                f"--batch-size {args.batch_size}"
+            )
+        else:
+            print("Nothing new was saved: run the same command again.")
+
     with ExitStack() as stack:
+        stack.push(print_resume_hint)
         for batch_index, batch_count in enumerate(batch_plan):
-            if batch_count is None:
-                taxon_counts = {
-                    taxon: amount_per_taxon for taxon in TAXON_IDS
-                }
-            else:
-                taxon_counts = batch_taxon_counts(
-                    batch_count, batch_index, current_taxon_counts
-                )
+            taxon_counts = batch_taxon_counts(
+                batch_count,
+                batch_index,
+                current_taxon_counts
+                if args.total_observations is not None
+                else planned_taxon_counts,
+            )
+            for taxon, count in taxon_counts.items():
+                planned_taxon_counts[taxon] += count
 
             print(
                 f"\nFetching batch {batch_index + 1}/{len(batch_plan)} "
@@ -711,7 +772,9 @@ def main():
                 print("No new usable observations in this batch; skipping.")
                 continue
 
-            splits = split_observations(data, seed=args.seed + batch_index)
+            splits = split_observations(
+                data, existing_records, seed=args.seed + batch_index
+            )
 
             if not initialized:
                 if args.append and excluded_observation_ids:
