@@ -36,8 +36,18 @@ TAXON_IDS = {
 def fetch_inaturalist_data(
     amount_per_taxon=50,
     excluded_observation_ids=None,
-) -> dict[str, dict[int, tuple[str, Image.Image]]]:
+    prepare_image=None,
+    rejected_observation_ids=None,
+):
+    """Download random observations, returned as {taxon: {id: (species, image)}}.
+
+    If prepare_image is given, its result is stored instead of the photo. When
+    it returns None the photo is unusable: its id is added to
+    rejected_observation_ids and another observation is fetched in its place.
+    """
     excluded_observation_ids = excluded_observation_ids or set()
+    if rejected_observation_ids is None:
+        rejected_observation_ids = set()
     data = {key: {} for key in TAXON_IDS}
     for taxon_name, taxon_id in TAXON_IDS.items():
         requested_count = (
@@ -50,6 +60,7 @@ def fetch_inaturalist_data(
 
         page_size = min(max(requested_count * 2, 50), 200)
         empty_pages = 0
+        rejected_count = 0
         print(f"fetching random data for {taxon_name}")
         for page in range(1, 21):
             result = requests.get(
@@ -66,13 +77,15 @@ def fetch_inaturalist_data(
             )
             result.raise_for_status()
             observations = result.json()["results"]
-            count_before_page = len(data[taxon_name])
+            count_before_page = len(data[taxon_name]) + rejected_count
 
             for observation in observations:
                 observation_id = observation.get("id")
                 if observation_id is None:
                     continue
                 if str(observation_id) in excluded_observation_ids:
+                    continue
+                if str(observation_id) in rejected_observation_ids:
                     continue
                 if observation_id in data[taxon_name]:
                     continue
@@ -98,11 +111,21 @@ def fetch_inaturalist_data(
                 result_image = Image.open(
                     BytesIO(requested_image.content)
                 ).copy()
+                if prepare_image is not None:
+                    result_image = prepare_image(result_image)
+                    if result_image is None:
+                        rejected_observation_ids.add(str(observation_id))
+                        rejected_count += 1
+                        print(
+                            f"Skipping observation {observation_id}: no square "
+                            "crop fits inside the photo; trying another one"
+                        )
+                        continue
                 data[taxon_name][observation_id] = (species_name, result_image)
                 if len(data[taxon_name]) >= requested_count:
                     break
 
-            if len(data[taxon_name]) == count_before_page:
+            if len(data[taxon_name]) + rejected_count == count_before_page:
                 empty_pages += 1
                 if empty_pages >= 3:
                     break
@@ -375,17 +398,42 @@ def estimate_depth(image: Image.Image):
     ).clip(0, 255).astype(np.uint8)
     return Image.fromarray(depth_with_bg_removed)
 
-def crop_images(image, image_no_bg, depth, crop_size = (512, 512)):
-    def square_crop_with_padding(array, fill_value):
-            cropped = array[source_y0:source_y1, source_x0:source_x1]
-            padding = ((pad_top, pad_bottom), (pad_left, pad_right))
-            if cropped.ndim == 3:
-                padding += ((0, 0),)
-            return np.pad(cropped, padding, mode="constant", constant_values=fill_value)
-    
-    # Crop the photo, alpha mask, and raw depth using the same subject-centered square.
+def find_square_crop(alpha):
+    """Return (x0, y0, side) of a square around the subject, or None.
+
+    The square contains the subject plus a 10% margin. It is centered on the
+    subject and, if it would cross a photo border, moved back inside. None means
+    that it cannot fit without padding, or that the mask has no foreground.
+    """
+    height, width = alpha.shape
+    ys, xs = np.where(alpha > 0.05)
+    if xs.size == 0:
+        return None
+
+    x_min, x_max = xs.min(), xs.max()
+    y_min, y_max = ys.min(), ys.max()
+    longest_side = int(max(x_max - x_min, y_max - y_min)) + 1
+    side = longest_side + 2 * int(np.ceil(longest_side * 0.10))
+    if side > min(width, height):
+        return None
+
+    x0 = int(np.floor((x_min + x_max + 1) / 2 - side / 2))
+    y0 = int(np.floor((y_min + y_max + 1) / 2 - side / 2))
+    x0 = min(max(x0, 0), width - side)
+    y0 = min(max(y0, 0), height - side)
+    return x0, y0, side
+
+
+def alpha_channel(image_no_bg):
+    alpha = np.asarray(image_no_bg.convert("RGBA"))[:, :, 3]
+    return alpha.astype(np.float32) / 255.0
+
+
+def crop_images(image, image_no_bg, depth):
+    # Crop the photo, alpha mask, and raw depth using the same square, which
+    # always lies inside the photo so that no padding is needed.
     rgb_source = np.asarray(image.convert("RGB"))
-    alpha_source = np.asarray(image_no_bg.convert("RGBA"))[:, :, 3].astype(np.float32) / 255.0
+    alpha_source = alpha_channel(image_no_bg)
     depth_source = np.asarray(depth, dtype=np.float32)
 
     height, width = alpha_source.shape
@@ -395,31 +443,14 @@ def crop_images(image, image_no_bg, depth, crop_size = (512, 512)):
             f"{alpha_source.shape}, {depth_source.shape}"
         )
 
-    ys, xs = np.where(alpha_source > 0.05)
-    if xs.size == 0:
-        raise ValueError("The alpha mask contains no foreground pixels above the 0.05 threshold.")
+    square_crop = find_square_crop(alpha_source)
+    if square_crop is None:
+        raise ValueError("No square crop around the subject fits inside the photo.")
+    x0, y0, side = square_crop
 
-    x_min, x_max = xs.min(), xs.max()
-    y_min, y_max = ys.min(), ys.max()
-    box_width = x_max - x_min + 1
-    box_height = y_max - y_min + 1
-    margin = int(np.ceil(max(box_width, box_height) * 0.10))
-    crop_side = max(box_width, box_height) + 2 * margin
-    center_x = (x_min + x_max + 1) / 2
-    center_y = (y_min + y_max + 1) / 2
-    crop_x0 = int(np.floor(center_x - crop_side / 2))
-    crop_y0 = int(np.floor(center_y - crop_side / 2))
-    crop_x1 = crop_x0 + crop_side
-    crop_y1 = crop_y0 + crop_side
-
-    source_x0, source_y0 = max(0, crop_x0), max(0, crop_y0)
-    source_x1, source_y1 = min(width, crop_x1), min(height, crop_y1)
-    pad_left, pad_top = source_x0 - crop_x0, source_y0 - crop_y0
-    pad_right, pad_bottom = crop_x1 - source_x1, crop_y1 - source_y1
-
-    rgb_square = square_crop_with_padding(rgb_source, 128)
-    alpha_square = square_crop_with_padding(alpha_source, 0.0)
-    depth_square = square_crop_with_padding(depth_source, 0.0)
+    rgb_square = rgb_source[y0:y0 + side, x0:x0 + side]
+    alpha_square = alpha_source[y0:y0 + side, x0:x0 + side]
+    depth_square = depth_source[y0:y0 + side, x0:x0 + side]
 
     crop_rgb_512 = cv2.resize(rgb_square, (512, 512), interpolation=cv2.INTER_AREA)
     crop_alpha_512 = cv2.resize(alpha_square, (512, 512), interpolation=cv2.INTER_LINEAR).clip(0, 1)
@@ -437,6 +468,16 @@ def crop_images(image, image_no_bg, depth, crop_size = (512, 512)):
         crop_alpha_512,
         normalized_depth,
     ]
+
+
+def prepare_crops(image, session=None):
+    """Return the 512x512 RGB, alpha and depth crops, or None if unusable."""
+    image_no_bg = remove_background(image, session=session)
+    # Check the crop first: depth estimation is wasted on a rejected photo.
+    if find_square_crop(alpha_channel(image_no_bg)) is None:
+        return None
+    return crop_images(image, image_no_bg, estimate_depth(image_no_bg))
+
 
 def sobel(crop_rgb_512, depth, alpha, threshold=0.05):
     # applying Sobel filters to compute surface normals from the normalized depth map. 
@@ -633,6 +674,13 @@ def main():
         f"{' (append mode)' if args.append else ' (clean rebuild mode)'}"
     )
 
+    # Needed while fetching, to replace photos that cannot be cropped to a square.
+    from rembg import new_session
+
+    background_session = new_session()
+    _load_depth_estimator()
+    rejected_observation_ids = set()
+
     initialized = False
     completed_observations = 0
     with ExitStack() as stack:
@@ -653,6 +701,10 @@ def main():
             data = fetch_inaturalist_data(
                 taxon_counts,
                 excluded_observation_ids=excluded_observation_ids,
+                prepare_image=lambda image: prepare_crops(
+                    image, session=background_session
+                ),
+                rejected_observation_ids=rejected_observation_ids,
             )
             fetched_count = sum(len(observations) for observations in data.values())
             if fetched_count == 0:
@@ -662,11 +714,6 @@ def main():
             splits = split_observations(data, seed=args.seed + batch_index)
 
             if not initialized:
-                from rembg import new_session
-
-                background_session = new_session()
-                _load_depth_estimator()
-
                 if args.append and excluded_observation_ids:
                     clear_orphaned_outputs(
                         output_dir, dataset_root, existing_records
@@ -715,15 +762,8 @@ def main():
                     taxon,
                     observation_id,
                     species_name,
-                    image,
+                    (crop_rgb, crop_alpha, crop_depth),
                 ) in enumerate(observations, start=1):
-                    image_no_bg = remove_background(
-                        image, session=background_session
-                    )
-                    depth_map = estimate_depth(image_no_bg)
-                    crop_rgb, crop_alpha, crop_depth = crop_images(
-                        image, image_no_bg, depth_map
-                    )
                     blended_image = sobel(
                         crop_rgb, crop_depth, crop_alpha
                     )
@@ -819,11 +859,6 @@ def main():
         f"Completed {completed_observations}/{total_requested} requested "
         f"observations. Manifest: {os.path.join(dataset_root, 'splits.jsonl')}"
     )
-
-
-if __name__ == "__main__":
-    main()
-
 
 
 if __name__ == "__main__":
