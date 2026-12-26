@@ -30,7 +30,7 @@ TAXON_IDS = {
     "birds": 3,
     "reptiles": 26036,
     "amphibians": 20978,
-    "fish": 47157,
+    "fish": 47178,
     "insects": 47158,
 }
 
