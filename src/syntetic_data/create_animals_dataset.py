@@ -33,6 +33,7 @@ TAXON_IDS = {
     "fish": 47178,
     "insects": 47158,
 }
+EXPECTED_TAXON_NAMES = {"fish": "Actinopterygii"}
 
 
 SPLIT_SHARES = {"train": 0.8, "validation": 0.1, "test": 0.1}
@@ -66,6 +67,23 @@ def download_image(url) -> Image.Image:
     return ImageOps.exif_transpose(image)
 
 
+@lru_cache(maxsize=None)
+def check_taxon_name(taxon_name) -> None:
+    """Raise if the iNaturalist id of a taxon belongs to another taxon."""
+    expected_name = EXPECTED_TAXON_NAMES.get(taxon_name)
+    if expected_name is None:
+        return
+    taxon_id = TAXON_IDS[taxon_name]
+    response = http_get(f"https://api.inaturalist.org/v1/taxa/{taxon_id}")
+    results = response.json().get("results", [])
+    actual_name = results[0].get("name") if results else None
+    if actual_name != expected_name:
+        raise ValueError(
+            f"iNaturalist taxon {taxon_id} for {taxon_name!r} resolved to "
+            f"{actual_name!r}, expected {expected_name!r}."
+        )
+
+
 def fetch_inaturalist_data(
     amount_per_taxon=50,
     excluded_observation_ids=None,
@@ -93,6 +111,7 @@ def fetch_inaturalist_data(
         if requested_count <= 0:
             continue
 
+        check_taxon_name(taxon_name)
         page_size = min(max(requested_count * 2, 50), 200)
         empty_pages = 0
         rejected_count = 0
@@ -128,10 +147,18 @@ def fetch_inaturalist_data(
                     continue
 
                 taxon = observation.get("taxon")
-                species_name = (
-                    taxon.get("name") if isinstance(taxon, dict) else None
-                )
-                species_name = species_name or observation.get("species_guess")
+                if not isinstance(taxon, dict):
+                    continue
+                if (
+                    taxon_name == "fish"
+                    and taxon.get("id") != taxon_id
+                    and taxon_id not in (taxon.get("ancestor_ids") or [])
+                ):
+                    raise ValueError(
+                        f"iNaturalist returned observation {observation_id} "
+                        f"outside the fish taxon {taxon_id}."
+                    )
+                species_name = taxon.get("name") or observation.get("species_guess")
                 if not species_name:
                     print(
                         f"Skipping observation {observation_id}: no taxon name"
@@ -370,6 +397,9 @@ def write_manifest(dataset_root: str, project_root: str, output_dir: str) -> Non
                     manifest_record = {
                         "split": split_name,
                         "taxon": record["taxon"],
+                        # Missing in older records, whose taxon id is unknown.
+                        "taxon_id": record.get("taxon_id"),
+                        "taxon_name": record.get("taxon_name"),
                         "species": record["species"],
                         "observation_id": str(record["observation_id"]),
                         "target": os.path.relpath(
@@ -871,12 +901,16 @@ def main():
                             f"{species_name}"
                         ),
                         "taxon": taxon,
+                        "taxon_id": TAXON_IDS[taxon],
+                        "taxon_name": EXPECTED_TAXON_NAMES.get(taxon),
                         "species": species_name,
                         "observation_id": str(observation_id),
                     }
                     manifest_record = {
                         "split": split_name,
                         "taxon": taxon,
+                        "taxon_id": TAXON_IDS[taxon],
+                        "taxon_name": EXPECTED_TAXON_NAMES.get(taxon),
                         "species": species_name,
                         "observation_id": str(observation_id),
                         "target": os.path.relpath(
