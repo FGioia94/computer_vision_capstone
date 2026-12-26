@@ -866,11 +866,6 @@ if __name__ == "__main__":
 
 
 
-if __name__ == "__main__":
-    main()
-
-
-
 # # Show the normalized depth map.
 # cv2.imshow('Depth', depth_vis)
 
