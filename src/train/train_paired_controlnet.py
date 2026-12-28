@@ -1,14 +1,21 @@
+"""Fine-tune a ControlNet on our image pairs: clustered image (condition) -> real photo (target).
+
+Stable Diffusion stays frozen, only the ControlNet weights are trained.
+"""
+import hashlib
 import importlib.util
 import json
 import sys
-from collections import Counter
 from pathlib import Path
 
 from datasets import Dataset, DatasetDict, Features, Image, Value
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-MANIFEST_PATH = PROJECT_ROOT / "data" / "lora" / "dataset" / "splits.jsonl"
+TARGET_DIR = PROJECT_ROOT / "data" / "rgbsquare"
+CONDITIONING_DIR = PROJECT_ROOT / "data" / "clustered"
+SPLITS_PATH = PROJECT_ROOT / "data" / "splits.json"
+SPLIT_SEED = 42
 DIFFUSERS_TRAINER = (
     PROJECT_ROOT
     / "external"
@@ -20,18 +27,38 @@ DIFFUSERS_TRAINER = (
 DATASET_SENTINEL = "paired_animal_manifest"
 
 
+def get_split(scientific_name):
+    # Hashing the genus keeps related animals together and never reshuffles.
+    # Similar species in both train and test would make the test too easy (data leakage).
+    genus = scientific_name.split()[0]
+    bucket = int(hashlib.sha256(f"{SPLIT_SEED}{genus}".encode()).hexdigest(), 16) % 10
+    return {0: "validation", 1: "test"}.get(bucket, "train")
+
+
 def load_manifest_dataset():
-    rows = [
-        json.loads(line)
-        for line in MANIFEST_PATH.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    rows = []
+    splits = {"train": [], "validation": [], "test": []}
+    for target in sorted(TARGET_DIR.glob("*__rgbsquare.png")):
+        name = target.stem.removesuffix("__rgbsquare")
+        _, scientific_name, common_name = name.split("__")
+        # Only the training animals are used here: validation and test ones are just written in splits.json.
+        split = get_split(scientific_name)
+        splits[split].append(name)
+        if split != "train":
+            continue
+        species = scientific_name if common_name == "No common name" else common_name
+        rows.append(
+            {
+                "species": species,
+                # A pair: the real photo to learn, and the flat-colour version that guides the generation
+                "target": target,
+                "playblast": CONDITIONING_DIR / f"{name}__clustered.png",
+            }
+        )
     if not rows:
-        raise ValueError(f"No paired records found in {MANIFEST_PATH}.")
-    print(
-        "Using all paired records, including the original test split: "
-        f"{dict(Counter(row['split'] for row in rows))}"
-    )
+        raise ValueError(f"No training images found in {TARGET_DIR}.")
+    SPLITS_PATH.write_text(json.dumps(splits, indent=2, ensure_ascii=False), encoding="utf-8")
+    print({split: len(names) for split, names in splits.items()})
 
     targets = []
     conditioning_images = []
@@ -66,6 +93,8 @@ def load_manifest_dataset():
     return DatasetDict({"train": dataset})
 
 
+# Reuse the official Diffusers training script and replace only its dataset loading,
+# so the training loop is the standard, tested one.
 def load_diffusers_trainer():
     if not DIFFUSERS_TRAINER.is_file():
         raise FileNotFoundError(f"Diffusers ControlNet trainer not found: {DIFFUSERS_TRAINER}")

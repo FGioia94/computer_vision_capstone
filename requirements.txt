@@ -1,0 +1,44 @@
+# Tested with Python 3.13.3 on Windows, NVIDIA RTX 5070 (CUDA 12.8)
+#   python -m venv venv
+#   venv\Scripts\activate
+#   pip install -r requirements.txt
+
+# PyTorch, CUDA 12.8 build (served by the PyTorch index, not by PyPI)
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128
+
+# Diffusion pipeline and ControlNet training
+# Development version: the training script requires this exact commit (needs git)
+diffusers @ git+https://github.com/huggingface/diffusers.git@e4de37173a69081565cd9f93feb7861351122423
+transformers==5.27.1
+accelerate==1.16.0
+huggingface_hub==2.7.0
+safetensors==0.8.0
+datasets==5.2.0
+ftfy==6.3.1
+tensorboard==2.22.0
+
+# Playblast/render classifier
+tensorflow==2.22.1
+keras==3.16.0
+scikit-learn==1.10.0
+
+# Dataset creation and image processing
+numpy==2.5.5
+opencv-python==5.1.0.95
+pillow==13.0.0
+rembg==2.0.93
+onnxruntime==1.32.0
+requests==2.34.2
+
+# Generation metrics (FID, KID)
+torchmetrics==1.9.0
+torch-fidelity==0.4.0
+
+# Notebooks and plots
+ipykernel==7.4.0
+matplotlib==3.11.2
+pandas==3.1.2
+seaborn==0.13.2
+tqdm==4.70.2

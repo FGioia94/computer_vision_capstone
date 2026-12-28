@@ -1,17 +1,31 @@
+# Python and notebooks
 /venv/
-/models/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
 
-/data/lora/dataset/train/
-/data/lora/dataset/validation/
-/data/lora/dataset/test/
+# Secrets and logs
+.env
+*.log
 
-/data/animals/*.png
+# Local clone of diffusers (see https://github.com/huggingface/diffusers)
+/external/
 
-/data/misc/*.png
-!/data/misc/checkpoint800_10_animals_comparison.png
-!/data/misc/squirrel_checkpoint_comparison.png
-!/data/misc/controlnet_checkpoint_finetuning_angle_comparison.png
-!/data/misc/paired_controlnet_validation_preview.png
+# Models: keep only the final classifier (the ControlNet is over GitHub's 100 MB limit)
+/models/*
+!/models/playblast_render_binary_classification_v2/
 
-/data/misc/checkpoint_angle_comparison/*.png
-/data/misc/checkpoint_multi_animal_comparison/individual_outputs/
+# Data: keep only the test playblasts, the splits and a few example results
+/data/*
+!/data/splits.json
+!/data/test/
+/data/test/*/Z/
+!/data/method comparison/
+/data/method comparison/*
+!/data/method comparison/Mammalia__Ursus arctos__*.png
+!/data/method comparison/Mammalia__Equus__*.png
+!/data/method comparison/Aves__Coscoroba coscoroba__*.png
+!/data/method comparison/Reptilia__Heloderma suspectum__*.png
+
+# Report: keep grids and metrics, not every single image
+/report/variants_eval/*/
