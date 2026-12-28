@@ -156,7 +156,7 @@ On the playblasts, both metrics move towards the real photos. On the 30 test ani
 
 The fine-tuned ControlNet is closer to the original animal than the standard one in all 29 cases. FID and KID do not show a clear winner in realism. The retry replaced the 4 first attempts, out of 127, that the safety filter had blocked by mistake.
 
-**Classifier, on 110 test images:** accuracy 84.5%, AUC 0.88. With the same grey background behind every animal, they fall to 57.3% and 0.60 (see Limitations). A CNN trained from scratch does better: 99.7% on the original images, and 71.8% when it is trained and tested with equal backgrounds, against 53.0% for transfer learning (means of three runs).
+**Classifier, on 110 test images:** accuracy 84.5%, AUC 0.88. With the same grey background behind every animal, they fall to 57.3% and 0.60 (see Limitations).
 
 | Class | Precision | Recall | F1 |
 |---|---|---|---|
